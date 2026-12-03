@@ -15,8 +15,8 @@ Laravel Go Permission aims to provide an idiomatic, database-backed authorizatio
 | Framework-independent authorization contracts | Implemented in the project |
 | Role and permission domain models | Implemented in the project |
 | PostgreSQL role CRUD and pagination | Implemented and locally validated |
-| PostgreSQL permission CRUD and cascade deletion | Stage 4 — implementation provided, local validation pending |
-| User, role and permission assignments | Planned |
+| PostgreSQL permission CRUD and cascade deletion | Completed according to local development progress |
+| User, role and permission assignments | Stage 5 — implementation provided, local validation pending |
 | Effective permission evaluation | Planned |
 | Permission manager and Laravel middleware | Planned |
 | Laravel policy integration | Planned |
@@ -84,7 +84,7 @@ laravel-go-permission/
 ├── migrations/                  # Laravel Go schema migrations
 ├── internal/
 │   └── repository/
-│       └── postgres/            # PostgreSQL role and permission persistence adapter
+│       └── postgres/            # PostgreSQL role, permission and assignment adapter
 ├── permission.go                # Laravel Go package registration
 ├── permission_test.go
 ├── go.mod
@@ -104,7 +104,15 @@ The internal PostgreSQL adapter implements role and permission CRUD, exact-name 
 - Deleting a permission removes its role and direct subject assignments via foreign-key cascades, without deleting unrelated permissions or roles.
 - Renaming a permission preserves its assignments by ID but changes its name-based authorization meaning; management operations must be protected by the application.
 
-Role CRUD has passed local PostgreSQL integration tests. The permission implementation and its tests are supplied in stage 4 and await local validation. Assignment management, authorization evaluation, and public manager APIs remain planned.
+Role CRUD has passed local PostgreSQL integration tests. Stage 4 was completed according to the reported development progress; its detailed test output was not independently reviewed. Stage 5 adds assignment management; its local integration tests are pending. Authorization evaluation and public manager APIs remain planned.
+
+### Assignment repository (stage 5)
+
+The adapter implements `contracts.AssignmentRepository`: grant, revoke and synchronize role permissions, subject roles and direct subject permissions, plus subject assignment cleanup. Grants and revocations are idempotent. Sync deduplicates IDs, validates referenced entities and applies only the changes required, preserving the timestamps of retained assignments. An empty or nil slice removes all assignments of the selected type.
+
+All assignment writes use a PostgreSQL transaction and transaction-level advisory locks scoped to the subject or role. Subject roles, direct permissions and cleanup share the same subject lock. Entity references are validated with row-level key-share locks; missing targets fail without changing the assignment set. The adapter uses READ COMMITTED isolation; caller-owned transactions must use that isolation level and must not be used concurrently. Savepoints isolate each assignment operation inside a caller-owned transaction; the caller retains commit/rollback ownership. If savepoint recovery fails, the caller must roll back the outer transaction.
+
+All cooperating writers must use the same locking protocol. Direct SQL changes can bypass it. Deadlocks, context cancellation and database errors are surfaced to callers; there is no automatic retry. Clearing assignments is not equivalent to deleting an identity or preventing later grants; the application owns identity lifecycle coordination. This MVP assumes a single identity namespace.
 
 ## Database schema
 
@@ -133,14 +141,14 @@ go test -count=1 ./...
 go test -race -count=1 ./...
 ```
 
-PostgreSQL role and permission integration tests are opt-in. Start the local PostgreSQL instance and apply the library migrations using the Laravel Go lab before running them. Use a disposable development/test database only, never a production database.
+PostgreSQL role, permission and assignment integration tests are opt-in. Start the local PostgreSQL instance and apply the library migrations using the Laravel Go lab before running them. Use a disposable development/test database only, never a production database.
 
 ```bash
 PRBAC_TEST_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/laravel?sslmode=disable' \
   go test -v -count=1 ./internal/repository/postgres
 ```
 
-The tests cover CRUD, duplicate names, missing records, pagination, input validation and error propagation. Stage 4 adds permission cascade deletion checks. Run against a dedicated database without concurrent writers. The tests use transactions and roll back their test records; PostgreSQL sequence values may still advance. When the environment variable is absent, database integration tests are skipped. The example credentials and disabled TLS are for local development only.
+The tests cover CRUD, duplicate names, missing records, pagination, input validation and error propagation. Stage 4 adds permission cascade deletion checks. Stage 5 adds idempotency, atomic synchronization, reference validation, cleanup and concurrent synchronization checks. Run against a dedicated database without unrelated writers. Most tests roll back their records; concurrency tests use committed fixtures and explicitly clean them up. PostgreSQL sequence values may still advance. When the environment variable is absent, database integration tests are skipped. The example credentials and disabled TLS are for local development only.
 
 ## Security principles
 
@@ -160,8 +168,8 @@ The tests cover CRUD, duplicate names, missing records, pagination, input valida
 | 1 | Database schema and migrations | Completed locally |
 | 2 | Authorization core, models and contracts | Completed locally |
 | 3 | PostgreSQL role repository | Completed locally |
-| 4 | PostgreSQL permission repository | In progress — local validation pending |
-| 5 | Assignment repositories | Planned |
+| 4 | PostgreSQL permission repository | Completed per local development progress |
+| 5 | Assignment repository | In progress — local validation pending |
 | 6 | RBAC authorization evaluator | Planned |
 | 7 | Permission manager and public API | Planned |
 | 8 | Authorization middleware | Planned |
