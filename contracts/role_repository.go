@@ -18,6 +18,11 @@ type RoleRepository interface {
 		id int64,
 	) (models.Role, error)
 
+	FindRoleByName(
+		ctx context.Context,
+		name string,
+	) (models.Role, error)
+
 	ListRoles(
 		ctx context.Context,
 		page models.Page,
