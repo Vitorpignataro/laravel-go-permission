@@ -8,9 +8,7 @@ import (
 	"github.com/Vitorpignataro/laravel-go-permission/contracts"
 )
 
-const (
-	sqlStateUniqueViolation = "23505"
-)
+const sqlStateUniqueViolation = "23505"
 
 type sqlStateError interface {
 	SQLState() string
@@ -23,7 +21,11 @@ func hasSQLState(err error, state string) bool {
 		stateErr.SQLState() == state
 }
 
-func mapRoleError(operation string, err error) error {
+func mapEntityError(
+	operation string,
+	err error,
+	notFound error,
+) error {
 	if err == nil {
 		return nil
 	}
@@ -33,7 +35,7 @@ func mapRoleError(operation string, err error) error {
 		return fmt.Errorf(
 			"%s: %w",
 			operation,
-			contracts.ErrRoleNotFound,
+			notFound,
 		)
 
 	case hasSQLState(err, sqlStateUniqueViolation):
@@ -50,4 +52,20 @@ func mapRoleError(operation string, err error) error {
 			err,
 		)
 	}
+}
+
+func mapRoleError(operation string, err error) error {
+	return mapEntityError(
+		operation,
+		err,
+		contracts.ErrRoleNotFound,
+	)
+}
+
+func mapPermissionError(operation string, err error) error {
+	return mapEntityError(
+		operation,
+		err,
+		contracts.ErrPermissionNotFound,
+	)
 }
