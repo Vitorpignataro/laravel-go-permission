@@ -16,8 +16,8 @@ Laravel Go Permission aims to provide an idiomatic, database-backed authorizatio
 | Role and permission domain models | Implemented in the project |
 | PostgreSQL role CRUD and pagination | Implemented and locally validated |
 | PostgreSQL permission CRUD and cascade deletion | Completed according to local development progress |
-| User, role and permission assignments | Stage 5 — implementation provided, local validation pending |
-| Effective permission evaluation | Planned |
+| User, role and permission assignments | Completed per local development progress |
+| Effective permission evaluation | Stage 6 — implementation provided, local validation pending |
 | Permission manager and Laravel middleware | Planned |
 | Laravel policy integration | Planned |
 | Cache, audit events and additional databases | Planned |
@@ -79,12 +79,13 @@ The authorization core and domain models do not depend on the Laravel framework.
 ```text
 laravel-go-permission/
 ├── authz/                       # Generic authorization contracts and validation
+├── rbac/                        # RBAC evaluator and permission checker
 ├── models/                      # Domain entities, inputs and pagination
 ├── contracts/                   # Persistence interfaces and domain errors
 ├── migrations/                  # Laravel Go schema migrations
 ├── internal/
 │   └── repository/
-│       └── postgres/            # PostgreSQL role, permission and assignment adapter
+│       └── postgres/            # PostgreSQL role, permission, assignment and authorization adapter
 ├── permission.go                # Laravel Go package registration
 ├── permission_test.go
 ├── go.mod
@@ -92,7 +93,7 @@ laravel-go-permission/
 └── README.md
 ```
 
-The generic `authz.Evaluator` contract is intended to support multiple authorization strategies. RBAC will be implemented first. The public permission manager and framework middleware are not yet available.
+The generic `authz.Evaluator` contract is intended to support multiple authorization strategies. The RBAC evaluator is the first implementation. The public permission manager and framework middleware are not yet available.
 
 ### PostgreSQL repository (stages 3–4)
 
@@ -104,7 +105,7 @@ The internal PostgreSQL adapter implements role and permission CRUD, exact-name 
 - Deleting a permission removes its role and direct subject assignments via foreign-key cascades, without deleting unrelated permissions or roles.
 - Renaming a permission preserves its assignments by ID but changes its name-based authorization meaning; management operations must be protected by the application.
 
-Role CRUD has passed local PostgreSQL integration tests. Stage 4 was completed according to the reported development progress; its detailed test output was not independently reviewed. Stage 5 adds assignment management; its local integration tests are pending. Authorization evaluation and public manager APIs remain planned.
+Role CRUD has passed local PostgreSQL integration tests. Stage 4 was completed according to the reported development progress; its detailed test output was not independently reviewed. Stage 5 was completed according to reported development progress; detailed test output was not independently reviewed. Stage 6 adds authorization evaluation; the public manager remains planned.
 
 ### Assignment repository (stage 5)
 
@@ -126,9 +127,31 @@ All cooperating writers must use the same locking protocol. Direct SQL changes c
 
 Role and permission IDs are numeric. Subject identifiers are opaque strings (up to 191 characters). The library does not own the application's user table; consumers must remove subject assignments when deleting or reusing identities. The initial model assumes a single identity namespace and does not provide tenant or guard isolation.
 
-### Authorization semantics (planned for v0.1)
+### Authorization semantics (stage 6)
 
-Effective RBAC permissions are the union of direct permissions and permissions inherited from assigned roles. Permission names are exact matches. No role, including `admin`, grants implicit access. Resource ownership and attribute restrictions must be enforced separately until an appropriate evaluator is implemented.
+Effective RBAC permissions are the union of direct permissions and permissions inherited from assigned roles. Permission names are exact matches. No role, including `admin`, grants implicit access. The RBAC evaluator rejects requests containing a resource rather than silently ignoring that field. Resource ownership and attribute restrictions must be enforced separately until an appropriate evaluator is implemented.
+
+`rbac.NewEvaluator(checker)` accepts the narrow `rbac.PermissionChecker` interface and returns an implementation of `authz.Evaluator`. The PostgreSQL adapter implements `contracts.AuthorizationRepository`, with `EXISTS` checks for roles, direct permissions and effective permissions, plus ordered name lists. Effective checks use one SQL statement; name lists deduplicate using `UNION`. Absent identities and permission names yield false or empty lists, not operational errors. A missing role ID in `ListRolePermissionNames` returns an empty list.
+
+The evaluator returns a denied zero-value decision on invalid input, context cancellation or any checker error, even if the checker also returns true. No cache is used. Callers must supply the authoritative primary connection; the library cannot enforce routing or prevent revocation races between a decision and a later protected write. Resource-specific enforcement and composition remain future work. The repository is internal; the public manager will expose a convenient construction path in stage 7.
+
+```go
+// checker is an injected rbac.PermissionChecker.
+evaluator, err := rbac.NewEvaluator(checker)
+if err != nil {
+    return err
+}
+decision, err := evaluator.Evaluate(ctx, authz.Request{
+    SubjectID: "42",
+    Action: "invoices.read",
+})
+if err != nil {
+    return err
+}
+if !decision.Allowed {
+    return authz.ErrForbidden
+}
+```
 
 ## Testing
 
@@ -141,18 +164,18 @@ go test -count=1 ./...
 go test -race -count=1 ./...
 ```
 
-PostgreSQL role, permission and assignment integration tests are opt-in. Start the local PostgreSQL instance and apply the library migrations using the Laravel Go lab before running them. Use a disposable development/test database only, never a production database.
+PostgreSQL role, permission, assignment and authorization integration tests are opt-in. Start the local PostgreSQL instance and apply the library migrations using the Laravel Go lab before running them. Use a disposable development/test database only, never a production database.
 
 ```bash
 PRBAC_TEST_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/laravel?sslmode=disable' \
   go test -v -count=1 ./internal/repository/postgres
 ```
 
-The tests cover CRUD, duplicate names, missing records, pagination, input validation and error propagation. Stage 4 adds permission cascade deletion checks. Stage 5 adds idempotency, atomic synchronization, reference validation, cleanup and concurrent synchronization checks. Run against a dedicated database without unrelated writers. Most tests roll back their records; concurrency tests use committed fixtures and explicitly clean them up. PostgreSQL sequence values may still advance. When the environment variable is absent, database integration tests are skipped. The example credentials and disabled TLS are for local development only.
+The tests cover CRUD, duplicate names, missing records, pagination, input validation and error propagation. Stage 4 adds permission cascade deletion checks. Stage 5 adds idempotency, atomic synchronization, reference validation, cleanup and concurrent synchronization checks. Stage 6 adds evaluator unit tests and authorization integration tests for direct and inherited grants, exact names, deduplication, revocation, isolation between subjects, admin without implicit access and fail-closed behavior. Run against a dedicated database without unrelated writers. Most tests roll back their records; concurrency tests use committed fixtures and explicitly clean them up. PostgreSQL sequence values may still advance. When the environment variable is absent, database integration tests are skipped. The example credentials and disabled TLS are for local development only.
 
 ## Security principles
 
-- Deny by default and fail closed on authorization errors (required for the future evaluator and middleware).
+- Deny by default and fail closed on authorization errors (implemented in the RBAC evaluator; required for future middleware).
 - Parameterize SQL queries and validate input.
 - Keep the authorization data source consistent; use the primary database for access decisions.
 - Make assignment synchronization atomic and protect revocation semantics.
@@ -169,8 +192,8 @@ The tests cover CRUD, duplicate names, missing records, pagination, input valida
 | 2 | Authorization core, models and contracts | Completed locally |
 | 3 | PostgreSQL role repository | Completed locally |
 | 4 | PostgreSQL permission repository | Completed per local development progress |
-| 5 | Assignment repository | In progress — local validation pending |
-| 6 | RBAC authorization evaluator | Planned |
+| 5 | Assignment repository | Completed per local development progress |
+| 6 | RBAC authorization evaluator | In progress — local validation pending |
 | 7 | Permission manager and public API | Planned |
 | 8 | Authorization middleware | Planned |
 | 9 | Laravel policy integration | Planned |
