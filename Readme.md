@@ -18,8 +18,8 @@ Laravel Go Permission aims to provide an idiomatic, database-backed authorizatio
 | PostgreSQL permission CRUD and cascade deletion | Completed according to local development progress |
 | User, role and permission assignments | Completed per local development progress |
 | Effective permission evaluation | Completed per local development progress |
-| Public permission manager | Stage 7 — implementation provided, local validation pending |
-| Laravel middleware | Planned |
+| Public permission manager | Completed according to local development progress |
+| Standard HTTP and Laravel Go middleware | Implemented; local lab setup confirmed, final HTTP and regression checks required |
 | Laravel policy integration | Planned |
 | Cache, audit events and additional databases | Planned |
 | ABAC, policy composition and multi-tenancy | Future |
@@ -87,6 +87,8 @@ laravel-go-permission/
 ├── internal/
 │   └── repository/
 │       └── postgres/            # PostgreSQL role, permission, assignment and authorization adapter
+├── middleware/                  # Shared rules and HTTP / Laravel adapters
+├── manager_laravel.go           # Request-scoped Laravel authorization reader
 ├── manager.go                   # Public manager construction
 ├── manager_management.go        # Role, permission and assignment operations
 ├── manager_authorization.go     # Evaluation and authorization helpers
@@ -98,7 +100,7 @@ laravel-go-permission/
 └── README.md
 ```
 
-The generic `authz.Evaluator` contract is intended to support multiple authorization strategies. The RBAC evaluator is the first implementation. The public manager is introduced in stage 7; framework middleware remains planned.
+The generic `authz.Evaluator` contract is intended to support multiple authorization strategies. The RBAC evaluator is the first implementation. The public manager was introduced in stage 7. Stage 8 introduces shared authorization rules, a standard HTTP adapter and a native Laravel Go adapter.
 
 ### PostgreSQL repository (stages 3–4)
 
@@ -213,7 +215,92 @@ This is a one-time setup example for a trusted administrative caller, not an end
 
 ### Connection and transaction ownership
 
-`NewManager(db)` accepts an existing `*sql.DB`; `NewManagerWithTx(tx)` accepts an existing `*sql.Tx`. Both reject nil handles but do not open, ping or close a database. The application must use a primary database and supply a valid context. Caller-owned assignment transactions must be READ COMMITTED and must not be shared concurrently. A transaction-bound manager can read uncommitted changes in its own transaction; its decisions are not evidence of committed grants for unrelated requests. The caller owns commit and rollback. If recovery from a failed savepoint fails, roll back the outer transaction. Manager values must be constructed with a constructor. No global singleton or automatic Laravel service registration is introduced by this stage.
+`NewManager(db)` accepts an existing `*sql.DB`; `NewManagerWithTx(tx)` accepts an existing `*sql.Tx`. Both reject nil handles but do not open, ping or close a database. The application must use a primary database and supply a valid context. Caller-owned assignment transactions must be READ COMMITTED and must not be shared concurrently. A transaction-bound manager can read uncommitted changes in its own transaction; its decisions are not evidence of committed grants for unrelated requests. The caller owns commit and rollback. If recovery from a failed savepoint fails, roll back the outer transaction. Manager values must be constructed with a constructor. No global singleton or automatic Laravel service registration is introduced by this stage. Stage 8 adds a separate read-only integration for Laravel-managed database contexts.
+
+## Authorization middleware (stage 8)
+
+The shared `middleware.Rule` evaluates a configured requirement through a `middleware.Checker`. The public Manager satisfies this interface. The adapters support `Require`, `RequireAny`, `RequireAll`, `RequireRole`, `RequireAnyRole` and `RequireAllRoles`.
+
+### Laravel Go
+
+```go
+import (
+    guardlaravel "github.com/Vitorpignataro/laravel-go-permission/middleware/laravel"
+    "go.laravel.com/web"
+)
+
+// Inside the existing web route registration function:
+guard := guardlaravel.NewFromContext()
+route.Get("/permission-demo", func(r *web.Request) *web.Response {
+    return web.Text("Access granted")
+}).Middleware(guard.Require("demo.middleware.read"))
+```
+
+The native adapter reads the authenticated identity with `auth.ID(r)`. Ensure session authentication or an appropriate trusted request guard runs first. `NewFromContext()` obtains a request-scoped, read-only authorization checker via `permission.NewLaravelAuthorization`, using Laravel's existing database handle and primary-directed reads (`db.Writer`). It does not open or close an additional pool. The Laravel Go v0.1.0 adapter passes the `*db.DB` returned by `db.Writer(ctx)` directly to the repository; it does not treat that handle as a context. The compile-time assertion `_ postgres.DBTX = (*db.DB)(nil)` checks compatibility. Do not assume that authorization in a caller-owned transaction reflects committed grants visible to other requests. Use this adapter only in an initialized Laravel application context. Do not use this read-only construction path for administrative writes. `New(checker)` instead accepts an existing authorization checker such as a Manager backed by a primary connection.
+
+### Standard net/http
+
+```go
+import (
+    "net/http"
+    guardhttp "github.com/Vitorpignataro/laravel-go-permission/middleware/http"
+)
+
+// resolveAuthenticatedSubject must read a trusted identity established
+// by the application's authentication middleware, never a raw client header.
+guard := guardhttp.New(manager, resolveAuthenticatedSubject)
+mux.Handle("GET /invoices", guard.Require("invoices.read")(
+    http.HandlerFunc(listInvoices),
+))
+```
+
+The resolver has signature `func(*http.Request) (string, error)`. An empty ID with nil error represents an unauthenticated request. The checker and resolver must be safe for concurrent use. Authentication, bearer challenges where appropriate, session management and CSRF are the consuming application's responsibilities.
+
+| Condition | Result |
+| --- | --- |
+| Authenticated and authorized | Continue to the next handler |
+| Guest | 401 |
+| Ordinary authorization denial | 403 |
+| Invalid configuration, invalid authenticated identity, checker error or cancellation | 500 (handler not executed) |
+
+Invalid or empty requirements fail closed; `Rule.Validate` allows explicit validation before serving requests. Rule inputs are copied to avoid mutation after registration. Error responses do not expose raw operational errors; errors are logged internally. Denial responses set `Cache-Control: no-store`; applications must separately configure caching of successful protected responses. A native Laravel authentication middleware placed before the authorization guard may redirect guests instead of returning 401.
+
+These checks enforce global RBAC permissions and role membership only. Individual resource access must be checked separately. No implicit administrator bypass, permission cache, JWT verification or ABAC is introduced in stage 8.
+
+### Middleware tests
+
+```bash
+go test -v -count=1 ./middleware ./middleware/http
+go test -race -count=1 ./...
+```
+
+The new unit tests exercise rule dispatch, validation, cancellation, fail-closed errors, immutable configuration and HTTP handler short-circuiting. The native adapter must also be verified in the Laravel Go lab with real session authentication and database middleware. The local developer confirmed the lab setup and the PostgreSQL fixture: the test operator has one inherited read permission and no direct grants. The individual HTTP responses and final regression output have not been supplied for review. Complete the checks below before marking the stage fully validated.
+
+
+### Native Laravel Go lab acceptance checks
+
+The minimal Laravel Go starter used for development does not include registration or login routes. The separate lab application provides local-only registration, login and logout handlers using the framework's authentication, password hashing, sessions and CSRF protection. These handlers and HTML templates are not part of this library. Do not deploy the demo routes or use the lab authentication implementation as a production starter without a security review, login rate limiting and appropriate account lifecycle controls.
+
+Use a dedicated test account and the following fixture in the lab:
+
+- Role: `demo.middleware.operator`.
+- Inherited permission: `demo.middleware.read`.
+- No direct grants or additional demo roles at the start.
+- A separate `demo.middleware.update` permission and `demo.middleware.admin` role are available for the remaining scenarios.
+
+Assign permissions to the actual authenticated subject ID returned by the framework, not a guessed numeric ID. Because subject IDs do not have a foreign key into the application's user table, the application must manage identity lifecycle and avoid stale assignments or ID reuse. Do not accept a subject ID from untrusted request data.
+
+| Endpoint | Guest | Authenticated operator | Operator with direct update grant |
+| --- | --- | --- | --- |
+| `/permission-demo/read` | 401 | 200 | 200 |
+| `/permission-demo/update` | 401 | 403 | 200 |
+| `/permission-demo/admin` | 401 | 403 | 403 |
+| `/permission-demo/any` | 401 | 200 | 200 |
+| `/permission-demo/all` | 401 | 403 | 200 |
+
+These are expected responses, not captured HTTP test results. After granting the update permission, revoke the same direct grant and confirm that `/update` and `/all` return 403 again on a subsequent request without restarting the application. Verify that denial responses never execute the protected handler. An earlier authentication middleware may redirect a guest before the authorization guard runs. Use a separate unauthenticated browser session for guest tests.
+
+The library's administrative API remains independent of the Laravel-managed read-only adapter. Native Laravel end-to-end automated tests, broader security testing, and resource-level policies remain future work.
 
 ## Testing
 
@@ -237,7 +324,7 @@ The tests cover CRUD, duplicate names, missing records, pagination, input valida
 
 ## Security principles
 
-- Deny by default and fail closed on authorization errors (implemented in the RBAC evaluator; required for future middleware).
+- Deny by default and fail closed on authorization errors (implemented in the RBAC evaluator and stage 8 middleware).
 - Parameterize SQL queries and validate input.
 - Keep the authorization data source consistent; use the primary database for access decisions.
 - Make assignment synchronization atomic and protect revocation semantics.
@@ -256,15 +343,15 @@ The tests cover CRUD, duplicate names, missing records, pagination, input valida
 | 4 | PostgreSQL permission repository | Completed per local development progress |
 | 5 | Assignment repository | Completed per local development progress |
 | 6 | RBAC authorization evaluator | Completed per local development progress |
-| 7 | Permission manager and public API | Implementation provided — local validation pending |
-| 8 | Authorization middleware | Planned |
+| 7 | Permission manager and public API | Completed per local development progress |
+| 8 | Authorization middleware | Implemented; local lab setup confirmed; final checks required |
 | 9 | Laravel policy integration | Planned |
 | 10 | Expanded unit and integration tests | Planned |
 | 11 | Security, concurrency and benchmarks | Planned |
 | 12 | Documentation and CI | Planned |
 | 13 | First public release (v0.1.0) | Planned |
 
-Completion statuses reflect the development sequence; independent CI and production readiness have not yet been established.
+Completion statuses reflect reported local development progress; independent CI and production readiness have not yet been established. Once the stage 8 acceptance checks and regression tests pass, mark stage 8 as completed locally (9 of 14 roadmap stages).
 
 ## Contributing
 

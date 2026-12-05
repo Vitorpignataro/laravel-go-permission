@@ -1,14 +1,12 @@
-.env
-.env.*
-!.env.example
-
-bin/
-dist/
+# Test coverage
 coverage.out
 coverage.html
 
-*.test
-*.log
+# Environment configuration
+.env
+.env.local
 
-.idea/
-.vscode/
+# Build artifacts
+bin/
+dist/
+*.test
