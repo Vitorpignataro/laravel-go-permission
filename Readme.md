@@ -19,8 +19,8 @@ Laravel Go Permission aims to provide an idiomatic, database-backed authorizatio
 | User, role and permission assignments | Completed per local development progress |
 | Effective permission evaluation | Completed per local development progress |
 | Public permission manager | Completed according to local development progress |
-| Standard HTTP and Laravel Go middleware | Implemented; local lab setup confirmed, final HTTP and regression checks required |
-| Laravel policy integration | Planned |
+| Standard HTTP and Laravel Go middleware | Completed locally per developer checklist; raw HTTP/regression logs not independently reviewed |
+| Resource policy composition and native Laravel integration | Stage 9 implementation; local validation pending |
 | Cache, audit events and additional databases | Planned |
 | ABAC, policy composition and multi-tenancy | Future |
 | ReBAC and additional framework integrations | Future |
@@ -88,6 +88,8 @@ laravel-go-permission/
 │   └── repository/
 │       └── postgres/            # PostgreSQL role, permission, assignment and authorization adapter
 ├── middleware/                  # Shared rules and HTTP / Laravel adapters
+├── policy/                      # Global permission AND resource condition
+│   └── laravel/                 # Native typed policy adapter
 ├── manager_laravel.go           # Request-scoped Laravel authorization reader
 ├── manager.go                   # Public manager construction
 ├── manager_management.go        # Role, permission and assignment operations
@@ -100,7 +102,7 @@ laravel-go-permission/
 └── README.md
 ```
 
-The generic `authz.Evaluator` contract is intended to support multiple authorization strategies. The RBAC evaluator is the first implementation. The public manager was introduced in stage 7. Stage 8 introduces shared authorization rules, a standard HTTP adapter and a native Laravel Go adapter.
+The generic `authz.Evaluator` contract is intended to support multiple authorization strategies. The RBAC evaluator is the first implementation. The public manager was introduced in stage 7. Stage 8 introduces shared authorization rules, a standard HTTP adapter and a native Laravel Go adapter. Stage 9 composes a global RBAC permission with a mandatory resource condition and adds a native typed Laravel policy adapter.
 
 ### PostgreSQL repository (stages 3–4)
 
@@ -274,7 +276,7 @@ go test -v -count=1 ./middleware ./middleware/http
 go test -race -count=1 ./...
 ```
 
-The new unit tests exercise rule dispatch, validation, cancellation, fail-closed errors, immutable configuration and HTTP handler short-circuiting. The native adapter must also be verified in the Laravel Go lab with real session authentication and database middleware. The local developer confirmed the lab setup and the PostgreSQL fixture: the test operator has one inherited read permission and no direct grants. The individual HTTP responses and final regression output have not been supplied for review. Complete the checks below before marking the stage fully validated.
+The new unit tests exercise rule dispatch, validation, cancellation, fail-closed errors, immutable configuration and HTTP handler short-circuiting. The native adapter must also be verified in the Laravel Go lab with real session authentication and database middleware. The local developer confirmed the lab setup and the PostgreSQL fixture: the test operator has one inherited read permission and no direct grants. The developer marked the stage 8 acceptance checklist complete. Individual HTTP responses and regression logs have not been independently reviewed.
 
 
 ### Native Laravel Go lab acceptance checks
@@ -300,7 +302,55 @@ Assign permissions to the actual authenticated subject ID returned by the framew
 
 These are expected responses, not captured HTTP test results. After granting the update permission, revoke the same direct grant and confirm that `/update` and `/all` return 403 again on a subsequent request without restarting the application. Verify that denial responses never execute the protected handler. An earlier authentication middleware may redirect a guest before the authorization guard runs. Use a separate unauthenticated browser session for guest tests.
 
-The library's administrative API remains independent of the Laravel-managed read-only adapter. Native Laravel end-to-end automated tests, broader security testing, and resource-level policies remain future work.
+The library's administrative API remains independent of the Laravel-managed read-only adapter. Native Laravel end-to-end automated tests and broader security testing remain future work. Resource-level policy composition is introduced in stage 9.
+
+## Resource policies (stage 9)
+
+Global permission checks are necessary but are not sufficient to authorize a specific record. The public `policy.Evaluate` function requires a global permission check **and** a non-nil resource condition. It validates the subject, action, resource type and resource ID; passes only subject and action to the RBAC permission checker; and invokes the resource condition only after the permission check succeeds. A false decision is an ordinary denial; any error or canceled context produces a denied decision with an error. Missing configuration and resources are rejected. There is no implicit administrator override.
+
+```go
+import (
+    "context"
+    "github.com/Vitorpignataro/laravel-go-permission/authz"
+    "github.com/Vitorpignataro/laravel-go-permission/policy"
+)
+
+// manager, authenticatedID and invoice are application-owned values.
+// Load invoice from trusted storage; do not trust client-supplied ownership.
+decision, err := policy.Evaluate(ctx, manager.Can, authz.Request{
+    SubjectID: authenticatedID,
+    Action: "invoices.update",
+    Resource: &authz.Resource{Type: "invoice", ID: invoice.ID},
+}, func(_ context.Context, req authz.Request) (bool, error) {
+    return invoice.OwnerID == req.SubjectID && invoice.Status == "pending", nil
+})
+// Only execute the protected operation when err == nil && decision.Allowed.
+```
+
+### Native Laravel Go policy adapter
+
+`policy/laravel.Authorize` builds a typed native `auth.Ability[U]` and invokes `auth.Authorize` using the same request context. In Laravel Go **v0.1.0**, the ability is a `func(*U) error`; the adapter captures the request context rather than using the newer context-aware signature. The subject callback maps the authenticated model to the application's canonical subject ID. Authorization reads use `permission.NewLaravelAuthorization(ctx)` and the primary-directed database handle. Ordinary denial is mapped to the native `auth.Allow(false)` result; operational errors remain errors. Use this adapter only in an initialized Laravel context with the appropriate typed authentication guard. Native abilities deny guests by default (403); applications that require 401 can perform an authentication check first.
+
+The lab uses the existing test operator and a dedicated `demo.policy.invoices.update` permission. Three synthetic server-side invoice records exercise ownership and record state. The GET endpoints only demonstrate an authorization decision and do not perform updates.
+
+| Record | Owner / status | Without permission | With permission |
+| --- | --- | --- | --- |
+| 101 | Test operator / pending | 403 | 200 |
+| 102 | Other identity / pending | 403 | 403 |
+| 103 | Test operator / finished | 403 | 403 |
+
+Run the policy core and native ability tests:
+
+```bash
+go test -v -count=1 ./policy/...
+go test -race -v -count=1 ./...
+```
+
+The native adapter tests exercise the ability using `auth.AuthorizeFor` with explicit test users; they do not replace request-level tests with real Laravel authentication and database context. The lab response matrix is an acceptance expectation until tested locally.
+
+### Security boundaries
+
+Policies must use trusted, current resource data and must be invoked for every protected operation, even when a global middleware has already granted access. The library does not automatically load records, enforce tenant scopes, prevent record changes after authorization, or check that the application actually uses a policy. For real writes, use a suitable transaction, row locks or conditional writes and revalidate the resource state. The current RBAC evaluator continues to reject a non-nil Resource; `policy.Evaluate` deliberately checks only the global permission before applying the separate resource condition. This is explicit policy composition in Go, not a general ABAC rule engine, policy registry, or policy language.
 
 ## Testing
 
@@ -324,13 +374,13 @@ The tests cover CRUD, duplicate names, missing records, pagination, input valida
 
 ## Security principles
 
-- Deny by default and fail closed on authorization errors (implemented in the RBAC evaluator and stage 8 middleware).
+- Deny by default and fail closed on authorization errors (implemented in the RBAC evaluator, middleware and resource policy composition).
 - Parameterize SQL queries and validate input.
 - Keep the authorization data source consistent; use the primary database for access decisions.
 - Make assignment synchronization atomic and protect revocation semantics.
 - Do not trust subject identifiers or attributes supplied by untrusted clients.
 - Protect all administrative role and permission management operations in the consuming application.
-- Define explicit policy composition rules before combining RBAC with ABAC.
+- Require both global permission and resource conditions for contextual operations; future ABAC composition requires explicit semantics.
 
 ## Roadmap
 
@@ -344,14 +394,14 @@ The tests cover CRUD, duplicate names, missing records, pagination, input valida
 | 5 | Assignment repository | Completed per local development progress |
 | 6 | RBAC authorization evaluator | Completed per local development progress |
 | 7 | Permission manager and public API | Completed per local development progress |
-| 8 | Authorization middleware | Implemented; local lab setup confirmed; final checks required |
-| 9 | Laravel policy integration | Planned |
+| 8 | Authorization middleware | Completed locally per developer checklist |
+| 9 | Resource policy composition and native Laravel integration | Stage 9 implementation; local validation pending |
 | 10 | Expanded unit and integration tests | Planned |
 | 11 | Security, concurrency and benchmarks | Planned |
 | 12 | Documentation and CI | Planned |
 | 13 | First public release (v0.1.0) | Planned |
 
-Completion statuses reflect reported local development progress; independent CI and production readiness have not yet been established. Once the stage 8 acceptance checks and regression tests pass, mark stage 8 as completed locally (9 of 14 roadmap stages).
+Completion statuses reflect reported local development progress; independent CI and production readiness have not yet been established. Stage 8 was marked complete in the developer checklist (9 of 14 stages); stage 9 requires compilation, unit tests, regression checks and lab acceptance before marking it complete.
 
 ## Contributing
 
