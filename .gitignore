@@ -9,4 +9,10 @@ coverage.html
 # Build artifacts
 bin/
 dist/
+
+# Go test binaries
 *.test
+
+# Environment configuration
+.env
+.env.local
