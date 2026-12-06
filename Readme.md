@@ -20,7 +20,8 @@ Laravel Go Permission aims to provide an idiomatic, database-backed authorizatio
 | Effective permission evaluation | Completed per local development progress |
 | Public permission manager | Completed according to local development progress |
 | Standard HTTP and Laravel Go middleware | Completed locally per developer checklist; raw HTTP/regression logs not independently reviewed |
-| Resource policy composition and native Laravel integration | Stage 9 implementation; local validation pending |
+| Resource policy composition and native Laravel integration | Completed locally per developer checklist |
+| Dedicated PostgreSQL test environment, native HTTP integration and fuzz tests | Stage 10 implementation; local validation pending |
 | Cache, audit events and additional databases | Planned |
 | ABAC, policy composition and multi-tenancy | Future |
 | ReBAC and additional framework integrations | Future |
@@ -142,7 +143,7 @@ Effective RBAC permissions are the union of direct permissions and permissions i
 
 `rbac.NewEvaluator(checker)` accepts the narrow `rbac.PermissionChecker` interface and returns an implementation of `authz.Evaluator`. The PostgreSQL adapter implements `contracts.AuthorizationRepository`, with `EXISTS` checks for roles, direct permissions and effective permissions, plus ordered name lists. Effective checks use one SQL statement; name lists deduplicate using `UNION`. Absent identities and permission names yield false or empty lists, not operational errors. A missing role ID in `ListRolePermissionNames` returns an empty list.
 
-The evaluator returns a denied zero-value decision on invalid input, context cancellation or any checker error, even if the checker also returns true. No cache is used. Callers must supply the authoritative primary connection; the library cannot enforce routing or prevent revocation races between a decision and a later protected write. Resource-specific enforcement and composition remain future work. The repository is internal; the public manager exposes a construction path in stage 7.
+The evaluator returns a denied zero-value decision on invalid input, context cancellation or any checker error, even if the checker also returns true. No cache is used. Callers must supply the authoritative primary connection; the library cannot enforce routing or prevent revocation races between a decision and a later protected write. Resource-specific enforcement and composition are provided separately by the stage 9 policy package. The repository is internal; the public manager exposes a construction path in stage 7.
 
 ```go
 // checker is an injected rbac.PermissionChecker.
@@ -302,7 +303,7 @@ Assign permissions to the actual authenticated subject ID returned by the framew
 
 These are expected responses, not captured HTTP test results. After granting the update permission, revoke the same direct grant and confirm that `/update` and `/all` return 403 again on a subsequent request without restarting the application. Verify that denial responses never execute the protected handler. An earlier authentication middleware may redirect a guest before the authorization guard runs. Use a separate unauthenticated browser session for guest tests.
 
-The library's administrative API remains independent of the Laravel-managed read-only adapter. Native Laravel end-to-end automated tests and broader security testing remain future work. Resource-level policy composition is introduced in stage 9.
+The library's administrative API remains independent of the Laravel-managed read-only adapter. Stage 10 adds native Laravel HTTP integration tests; broader security testing remains future work. Resource-level policy composition is introduced in stage 9.
 
 ## Resource policies (stage 9)
 
@@ -372,6 +373,36 @@ PRBAC_TEST_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/laravel?ssl
 
 The tests cover CRUD, duplicate names, missing records, pagination, input validation and error propagation. Stage 4 adds permission cascade deletion checks. Stage 5 adds idempotency, atomic synchronization, reference validation, cleanup and concurrent synchronization checks. Stage 6 adds evaluator unit tests and authorization integration tests for direct and inherited grants, exact names, deduplication, revocation, isolation between subjects, admin without implicit access and fail-closed behavior. Stage 7 adds public manager unit and PostgreSQL integration tests. The root package integration test is included in `go test -count=1 ./...` when `PRBAC_TEST_DATABASE_URL` is configured. Run against a dedicated database without unrelated writers. Most tests roll back their records; concurrency tests use committed fixtures and explicitly clean them up. PostgreSQL sequence values may still advance. When the environment variable is absent, database integration tests are skipped. The example credentials and disabled TLS are for local development only.
 
+## Advanced testing (stage 10)
+
+Stage 10 adds an isolated PostgreSQL 18 service (`compose.test.yaml`) bound to loopback port 55432, a repeatable test runner (`scripts/test.sh`), a public API / native Laravel HTTP integration suite under `tests/integration`, and fuzz targets for subject identifiers, permission names and policy composition. It uses the real package migrations through `laraveltest.Client.Command("migrate")`, not a duplicate SQL schema. The development database and lab accounts are not required.
+
+```bash
+bash scripts/test.sh
+```
+
+The script starts the dedicated Compose project `prbac-tests`, applies migrations before running the full suite, enables `-race`, serializes packages with `-p 1` to avoid interference between database fixtures, and writes `coverage.out` and `coverage.html`. The database is left running for inspection; stop and remove only the dedicated test container with:
+
+```bash
+docker compose -p prbac-tests -f compose.test.yaml down -v
+```
+
+The runner explicitly sets both `PRBAC_TEST_DATABASE_URL` (existing repository integration tests) and `PRBAC_E2E_DATABASE_URL` (new native HTTP tests) to the isolated local test database. The native integration test accepts only the documented local fixture DSN. Existing integration tests skip if their DSN is absent; a unit-only run is not evidence that PostgreSQL tests passed. `TestPrepareDatabase` is a separate opt-in setup test enabled with `PRBAC_PREPARE_DATABASE=1`. Never use a production database for this suite.
+
+The native Laravel test boots a minimal application with the actual registered package and real PostgreSQL adapter. It uses `ActingAs` to supply authenticated identities, verifies guest denial, identity isolation, role membership, effective permissions, ownership and resource state, direct grants, revocation and fail-closed provider errors. It does not test password verification, cookie persistence, or login routes. The standard HTTP adapter is exercised against the same persisted grants using a test-only trusted resolver. All fixtures created through the public Manager are uniquely named; cleanup deletes only those fixtures. Revocation tests perform committed writes so subsequent HTTP requests can observe them. The test application does not use `RefreshDatabase` because the existing Manager opens separate SQL connections and needs committed data.
+
+### Fuzz testing
+
+Run one fuzz target at a time:
+
+```bash
+go test ./authz -run '^$' -fuzz '^FuzzValidateSubjectID$' -fuzztime=30s -parallel=2
+go test ./models -run '^$' -fuzz '^FuzzValidateName$' -fuzztime=30s -parallel=2
+go test ./policy -run '^$' -fuzz '^FuzzPolicyEvaluate$' -fuzztime=30s -parallel=2
+```
+
+Ordinary `go test ./...` runs the seed corpus but does not explore new inputs. Preserve any discovered failing corpus entries under `testdata/fuzz/` as regression tests after fixing the underlying issue. Fuzzing here checks input validation and fail-closed policy composition, not a full security audit. Coverage is a diagnostic rather than a proof of correctness; no coverage threshold is enforced before measuring the baseline. Dedicated benchmarks, concurrency review, security review and CI are later roadmap stages.
+
 ## Security principles
 
 - Deny by default and fail closed on authorization errors (implemented in the RBAC evaluator, middleware and resource policy composition).
@@ -395,13 +426,13 @@ The tests cover CRUD, duplicate names, missing records, pagination, input valida
 | 6 | RBAC authorization evaluator | Completed per local development progress |
 | 7 | Permission manager and public API | Completed per local development progress |
 | 8 | Authorization middleware | Completed locally per developer checklist |
-| 9 | Resource policy composition and native Laravel integration | Stage 9 implementation; local validation pending |
-| 10 | Expanded unit and integration tests | Planned |
+| 9 | Resource policy composition and native Laravel integration | Completed locally per developer checklist |
+| 10 | Expanded unit and integration tests | Stage 10 implementation; local validation pending |
 | 11 | Security, concurrency and benchmarks | Planned |
 | 12 | Documentation and CI | Planned |
 | 13 | First public release (v0.1.0) | Planned |
 
-Completion statuses reflect reported local development progress; independent CI and production readiness have not yet been established. Stage 8 was marked complete in the developer checklist (9 of 14 stages); stage 9 requires compilation, unit tests, regression checks and lab acceptance before marking it complete.
+Completion statuses reflect reported local development progress; independent CI and production readiness have not yet been established. Stage 9 was marked complete in the developer checklist (10 of 14 stages). Stage 10 requires local execution of the isolated PostgreSQL suite and fuzz targets before it can be marked complete. No independent CI run has been established.
 
 ## Contributing
 
