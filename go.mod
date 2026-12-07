@@ -3,7 +3,7 @@ module github.com/Vitorpignataro/laravel-go-permission
 go 1.27.4
 
 require (
-	github.com/jackc/pgx/v5 v5.12.0
+	github.com/jackc/pgx/v5 v5.13.0
 	go.laravel.com v0.1.0
 )
 
