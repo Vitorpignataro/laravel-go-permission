@@ -1,5 +1,11 @@
 # Laravel Go Permission
 
+[![CI](https://github.com/Vitorpignataro/laravel-go-permission/actions/workflows/ci.yml/badge.svg)](https://github.com/Vitorpignataro/laravel-go-permission/actions/workflows/ci.yml)
+[![Security](https://github.com/Vitorpignataro/laravel-go-permission/actions/workflows/security.yml/badge.svg)](https://github.com/Vitorpignataro/laravel-go-permission/actions/workflows/security.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+[Usage examples](examples/README.md) · [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md) · [CI](docs/ci.md) · [Performance baseline](docs/performance-baseline.md)
+
 > Working title — a flexible authorization toolkit for Go, with Laravel Go as its first framework integration.
 
 Laravel Go Permission aims to provide an idiomatic, database-backed authorization library for Go applications. Inspired by the developer experience of `spatie/laravel-permission`, it starts with role-based access control (RBAC) and is designed to evolve toward attribute-based access control (ABAC) and other policy-driven authorization mechanisms.
@@ -22,7 +28,8 @@ Laravel Go Permission aims to provide an idiomatic, database-backed authorizatio
 | Standard HTTP and Laravel Go middleware | Completed locally per developer checklist; raw HTTP/regression logs not independently reviewed |
 | Resource policy composition and native Laravel integration | Completed locally per developer checklist |
 | Dedicated PostgreSQL test environment, native HTTP integration and fuzz tests | Completed locally, as reported by the developer |
-| Security model, concurrency regressions and PostgreSQL benchmarks | Stage 11 implementation; local validation pending |
+| Security model, concurrency regressions and PostgreSQL benchmarks | Completed locally as reported; benchmark output reviewed, security logs not independently reviewed |
+| CI workflows, contributor documentation and release preparation | Added; first GitHub Actions run pending |
 | Cache, audit events and additional databases | Planned |
 | ABAC, policy composition and multi-tenancy | Future |
 | ReBAC and additional framework integrations | Future |
@@ -365,10 +372,12 @@ go test -count=1 ./...
 go test -race -count=1 ./...
 ```
 
-PostgreSQL role, permission, assignment and authorization integration tests are opt-in. Start the local PostgreSQL instance and apply the library migrations using the Laravel Go lab before running them. Use a disposable development/test database only, never a production database.
+PostgreSQL integration tests are opt-in. Use the isolated test environment below to apply the real migrations before running repository tests. Never use a production or application database for automated tests.
 
 ```bash
-PRBAC_TEST_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/laravel?sslmode=disable' \
+# Prepare the isolated database using the full runner first.
+bash scripts/test.sh
+PRBAC_TEST_DATABASE_URL='postgres://prbac:prbac_test@127.0.0.1:55432/prbac_test?sslmode=disable' \
   go test -v -count=1 ./internal/repository/postgres
 ```
 
@@ -402,7 +411,7 @@ go test ./models -run '^$' -fuzz '^FuzzValidateName$' -fuzztime=30s -parallel=2
 go test ./policy -run '^$' -fuzz '^FuzzPolicyEvaluate$' -fuzztime=30s -parallel=2
 ```
 
-Ordinary `go test ./...` runs the seed corpus but does not explore new inputs. Preserve any discovered failing corpus entries under `testdata/fuzz/` as regression tests after fixing the underlying issue. Fuzzing here checks input validation and fail-closed policy composition, not a full security audit. Coverage is a diagnostic rather than a proof of correctness; no coverage threshold is enforced before measuring the baseline. Stage 11 adds security and concurrency regression tests and a benchmark protocol. CI is a later roadmap stage.
+Ordinary `go test ./...` runs the seed corpus but does not explore new inputs. Preserve any discovered failing corpus entries under `testdata/fuzz/` as regression tests after fixing the underlying issue. Fuzzing here checks input validation and fail-closed policy composition, not a full security audit. Coverage is a diagnostic rather than a proof of correctness; no coverage threshold is enforced before measuring the baseline. Stage 11 adds security and concurrency regression tests and a benchmark protocol. Stage 12 adds GitHub Actions CI and contributor documentation.
 
 ## Security principles
 
@@ -432,7 +441,25 @@ The [benchmark protocol](docs/benchmark.md) covers 1,000, 10,000 and 100,000 syn
 ./scripts/benchmark.sh
 ```
 
-The runner writes `benchmark-results.txt`; retain the output with hardware, Go and PostgreSQL versions and commit information. No throughput, latency, memory or vulnerability results have been measured independently. Parallel ns/op is not per-request latency, and benchmark results do not prove production capacity. No cache, new indexes or production API changes are introduced in this stage. See the protocol for filters and optional `EXPLAIN (ANALYZE, BUFFERS)`.
+The runner writes `benchmark-results.txt`; retain the output with hardware, Go and PostgreSQL versions and commit information. The developer-reported baseline appears below. Vulnerability scan output has not been independently reviewed. Parallel ns/op is not per-request latency, and benchmark results do not prove production capacity. No cache, new indexes or production API changes are introduced in this stage. See the protocol for filters and optional `EXPLAIN (ANALYZE, BUFFERS)`.
+
+## Performance
+
+Local stage 11 benchmarks used Linux AMD64, Intel Core 7 240H, the PostgreSQL 18 Docker configuration and a 16-connection pool. No application-level authorization cache was used. The exact Go patch version, server version and commit were not included in the reported output.
+
+| Synthetic identities | Inherited allow | Direct allow | Denied |
+| ---: | ---: | ---: | ---: |
+| 1,000 | 13,631 ops/s | 17,932 ops/s | 14,117 ops/s |
+| 10,000 | 14,650 ops/s | 18,390 ops/s | 14,686 ops/s |
+| 100,000 | 14,020 ops/s | 16,623 ops/s | 12,815 ops/s |
+
+All values above are from `GOMAXPROCS=8` parallel runs. All measured scenarios reported 33 allocations and roughly 1,975–1,980 bytes allocated per operation. The separate 100,000-subject inherited-check EXPLAIN reported 0.115 ms execution time, 0.218 ms planning time and 15 shared-buffer hits. These are local measurements, not production throughput guarantees or HTTP request rates. See [the full baseline](docs/performance-baseline.md) and [benchmark protocol](docs/benchmark.md).
+
+## Continuous integration (stage 12)
+
+GitHub Actions runs code quality checks, the full PostgreSQL suite with the race detector, fuzz testing and vulnerability scanning. The integration job reuses `scripts/test.sh` and the actual migrations. The Go version comes from `go.mod`; official actions are pinned to full commit SHAs, and the workflow token is read-only. A scheduled scan checks the current vulnerability database weekly. Dependabot proposes dependency updates for review. No deployments or releases are triggered.
+
+Coverage is published as a downloadable CI artifact and job summary; no external service or arbitrary percentage badge is configured. Full benchmarks remain local and are not a merge gate. The first CI run and branch protection configuration are pending verification. See [CI setup](docs/ci.md).
 
 ## Roadmap
 
@@ -449,19 +476,19 @@ The runner writes `benchmark-results.txt`; retain the output with hardware, Go a
 | 8 | Authorization middleware | Completed locally per developer checklist |
 | 9 | Resource policy composition and native Laravel integration | Completed locally per developer checklist |
 | 10 | Expanded unit and integration tests | Completed locally, as reported by the developer |
-| 11 | Security, concurrency and benchmarks | Stage 11 implementation; local validation pending |
-| 12 | Documentation and CI | Planned |
+| 11 | Security, concurrency and benchmarks | Completed locally as reported; benchmark output reviewed, security logs not independently reviewed |
+| 12 | Documentation and CI | Added; first remote run pending |
 | 13 | First public release (v0.1.0) | Planned |
 
-Completion statuses reflect reported local development progress; independent CI and production readiness have not yet been established. Stage 10 was reported complete and pushed by the developer (11 of 14 stages). Stage 11 requires local execution of the new security tests, benchmark suite and vulnerability scan before it can be marked complete. No independent CI run or security audit has been established.
+Completion statuses reflect reported local development progress. Stage 11 was reported complete and pushed (12 of 14 stages); the benchmark output passed, but vulnerability scanner and concurrency-test logs were not independently reviewed. Stage 12 must pass remote CI and repository configuration checks before release. No independent security audit or production readiness is established.
 
 ## Contributing
 
-The project is under active initial development. Keep changes small, document public API behavior, add tests for new functionality and preserve the separation between authorization logic and persistence.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, testing and review requirements. Report suspected vulnerabilities privately using [SECURITY.md](SECURITY.md).
 
 ## License
 
-MIT is the intended license. The license is not finalized until a `LICENSE` file is added to the repository.
+Distributed under the [MIT License](LICENSE), subject to the repository owner confirming the copyright notice and rights to license all included code.
 
 ## Acknowledgements
 

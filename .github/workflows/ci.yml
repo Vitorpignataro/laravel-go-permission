@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  quality:
+    name: Code quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Verify toolchain and dependencies
+        run: |
+          go version
+          go mod download
+          go mod verify
+          go mod tidy -diff
+      - name: Formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [[ -n "$unformatted" ]]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: Static analysis and build
+        run: |
+          go vet ./...
+          go build ./...
+      - name: Unit tests (no database)
+        run: |
+          unset PRBAC_TEST_DATABASE_URL PRBAC_E2E_DATABASE_URL PRBAC_PREPARE_DATABASE
+          go test -race -shuffle=on -count=1 ./...
+
+  integration:
+    name: PostgreSQL integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Check Docker
+        run: docker compose version
+      - name: Run migrations and full suite with coverage
+        run: bash scripts/test.sh
+      - name: Coverage summary
+        run: |
+          echo '## Integration coverage' >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          go tool cover -func=coverage.out | tail -n 1 >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload coverage reports
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: integration-coverage
+          path: |
+            coverage.out
+            coverage.html
+          if-no-files-found: error
+          retention-days: 14
+      - name: PostgreSQL logs on failure
+        if: failure()
+        run: docker compose -p prbac-tests -f compose.test.yaml logs --no-color postgres
+      - name: Remove isolated database
+        if: always()
+        run: docker compose -p prbac-tests -f compose.test.yaml down -v
+
+  fuzz:
+    name: Fuzz testing
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Fuzz subject identifiers
+        run: go test ./authz -run '^$' -fuzz '^FuzzValidateSubjectID$' -fuzztime=30s -parallel=2
+      - name: Fuzz role and permission names
+        run: go test ./models -run '^$' -fuzz '^FuzzValidateName$' -fuzztime=30s -parallel=2
+      - name: Fuzz resource policy composition
+        run: go test ./policy -run '^$' -fuzz '^FuzzPolicyEvaluate$' -fuzztime=30s -parallel=2
+      - name: Preserve failing fuzz inputs
+        if: failure()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: fuzz-regression-inputs
+          path: '**/testdata/fuzz/**'
+          if-no-files-found: ignore
+          retention-days: 14

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Vitorpignataro/laravel-go-permission/security/policy
+    about: Follow the private disclosure instructions rather than opening a public issue.
