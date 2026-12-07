@@ -1,12 +1,24 @@
 version: 2
+
 updates:
   - package-ecosystem: gomod
-    directory: '/'
+    directory: "/"
+
     schedule:
       interval: weekly
+
     open-pull-requests-limit: 5
+
+    ignore:
+      - dependency-name: "go.laravel.com"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+
   - package-ecosystem: github-actions
-    directory: '/'
+    directory: "/"
+
     schedule:
       interval: weekly
+
     open-pull-requests-limit: 5
