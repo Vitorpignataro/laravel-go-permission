@@ -21,7 +21,8 @@ Laravel Go Permission aims to provide an idiomatic, database-backed authorizatio
 | Public permission manager | Completed according to local development progress |
 | Standard HTTP and Laravel Go middleware | Completed locally per developer checklist; raw HTTP/regression logs not independently reviewed |
 | Resource policy composition and native Laravel integration | Completed locally per developer checklist |
-| Dedicated PostgreSQL test environment, native HTTP integration and fuzz tests | Stage 10 implementation; local validation pending |
+| Dedicated PostgreSQL test environment, native HTTP integration and fuzz tests | Completed locally, as reported by the developer |
+| Security model, concurrency regressions and PostgreSQL benchmarks | Stage 11 implementation; local validation pending |
 | Cache, audit events and additional databases | Planned |
 | ABAC, policy composition and multi-tenancy | Future |
 | ReBAC and additional framework integrations | Future |
@@ -401,7 +402,7 @@ go test ./models -run '^$' -fuzz '^FuzzValidateName$' -fuzztime=30s -parallel=2
 go test ./policy -run '^$' -fuzz '^FuzzPolicyEvaluate$' -fuzztime=30s -parallel=2
 ```
 
-Ordinary `go test ./...` runs the seed corpus but does not explore new inputs. Preserve any discovered failing corpus entries under `testdata/fuzz/` as regression tests after fixing the underlying issue. Fuzzing here checks input validation and fail-closed policy composition, not a full security audit. Coverage is a diagnostic rather than a proof of correctness; no coverage threshold is enforced before measuring the baseline. Dedicated benchmarks, concurrency review, security review and CI are later roadmap stages.
+Ordinary `go test ./...` runs the seed corpus but does not explore new inputs. Preserve any discovered failing corpus entries under `testdata/fuzz/` as regression tests after fixing the underlying issue. Fuzzing here checks input validation and fail-closed policy composition, not a full security audit. Coverage is a diagnostic rather than a proof of correctness; no coverage threshold is enforced before measuring the baseline. Stage 11 adds security and concurrency regression tests and a benchmark protocol. CI is a later roadmap stage.
 
 ## Security principles
 
@@ -412,6 +413,26 @@ Ordinary `go test ./...` runs the seed corpus but does not explore new inputs. P
 - Do not trust subject identifiers or attributes supplied by untrusted clients.
 - Protect all administrative role and permission management operations in the consuming application.
 - Require both global permission and resource conditions for contextual operations; future ABAC composition requires explicit semantics.
+
+## Security review and performance baseline (stage 11)
+
+The design-level threat model and operating boundaries are documented in [docs/security.md](docs/security.md). New tests in `tests/integration/security_test.go` exercise literal names (including SQL-looking text and wildcards), identity isolation, visibility of uncommitted assignments, lock timeout, rollback, concurrent grant/revoke and atomic synchronization as observed by readers. The tests use the existing stage 10 setup helpers and the dedicated test database. The library does not automatically authorize administrative calls, enforce multi-tenancy, or invalidate already-issued decisions. Deadlocks, stale in-flight decisions and resource-state TOCTOU require application-level handling.
+
+```bash
+go install golang.org/x/vuln/cmd/govulncheck@latest
+export PATH="$(go env GOPATH)/bin:$PATH"
+./scripts/security.sh
+```
+
+This script verifies downloaded modules, runs static analysis and the vulnerability scanner, prepares the dedicated PostgreSQL database using the real migrations, and repeats the security regressions with the race detector. Record and review actual scanner findings; no scan result is claimed here. Do not use a production database.
+
+The [benchmark protocol](docs/benchmark.md) covers 1,000, 10,000 and 100,000 synthetic subjects with 20 roles, 103 permissions and one role plus one direct grant per subject. `BenchmarkAuthorization` exercises inherited allow, direct allow and denied checks, serially and in parallel, through `Manager.Can` against real PostgreSQL. Fixture creation, cleanup and optional query plans are outside the timed measurement. The benchmark is explicitly opt-in and uses a pool capped at 16 connections. Run it separately from other tests:
+
+```bash
+./scripts/benchmark.sh
+```
+
+The runner writes `benchmark-results.txt`; retain the output with hardware, Go and PostgreSQL versions and commit information. No throughput, latency, memory or vulnerability results have been measured independently. Parallel ns/op is not per-request latency, and benchmark results do not prove production capacity. No cache, new indexes or production API changes are introduced in this stage. See the protocol for filters and optional `EXPLAIN (ANALYZE, BUFFERS)`.
 
 ## Roadmap
 
@@ -427,12 +448,12 @@ Ordinary `go test ./...` runs the seed corpus but does not explore new inputs. P
 | 7 | Permission manager and public API | Completed per local development progress |
 | 8 | Authorization middleware | Completed locally per developer checklist |
 | 9 | Resource policy composition and native Laravel integration | Completed locally per developer checklist |
-| 10 | Expanded unit and integration tests | Stage 10 implementation; local validation pending |
-| 11 | Security, concurrency and benchmarks | Planned |
+| 10 | Expanded unit and integration tests | Completed locally, as reported by the developer |
+| 11 | Security, concurrency and benchmarks | Stage 11 implementation; local validation pending |
 | 12 | Documentation and CI | Planned |
 | 13 | First public release (v0.1.0) | Planned |
 
-Completion statuses reflect reported local development progress; independent CI and production readiness have not yet been established. Stage 9 was marked complete in the developer checklist (10 of 14 stages). Stage 10 requires local execution of the isolated PostgreSQL suite and fuzz targets before it can be marked complete. No independent CI run has been established.
+Completion statuses reflect reported local development progress; independent CI and production readiness have not yet been established. Stage 10 was reported complete and pushed by the developer (11 of 14 stages). Stage 11 requires local execution of the new security tests, benchmark suite and vulnerability scan before it can be marked complete. No independent CI run or security audit has been established.
 
 ## Contributing
 

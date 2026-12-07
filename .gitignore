@@ -16,3 +16,10 @@ dist/
 # Environment configuration
 .env
 .env.local
+
+# Benchmark output
+benchmark-results.txt
+
+# Performance profiles
+*.prof
+*.pprof
